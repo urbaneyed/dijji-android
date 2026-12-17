@@ -66,7 +66,35 @@ internal class InAppHandler(
         pollJob = null
     }
 
+    /**
+     * Messages fetched but not yet rendered, because there was no foreground
+     * activity at the moment they arrived.
+     *
+     * Reading the inbox is DESTRUCTIVE — the server stamps delivered_at on
+     * every row it returns and will never send them again. So a message that
+     * arrives while no activity is resumed (the poll landing during app
+     * launch, a configuration change, or the instant before the app
+     * backgrounds) used to be silently thrown away: burned server-side,
+     * never seen by the user.
+     *
+     * Observed in production on 2026-12-17: one device was sent two messages,
+     * both marked delivered, neither rendered — the second was consumed at
+     * the exact second of an app launch.
+     *
+     * Holding them here and retrying on the next poll costs nothing and makes
+     * delivery survive the gap. Bounded so a permanently activity-less
+     * process can't grow it without limit.
+     */
+    private val pending = java.util.ArrayDeque<Triple<String, String, Map<String, Any?>>>()
+    private val pendingMax = 10
+
     private suspend fun pollOnce() {
+        // Anything stranded by a previous poll goes first, oldest first.
+        while (true) {
+            val held = synchronized(pending) { pending.pollFirst() } ?: break
+            dispatchToMessageHost(held.first, held.second, held.third)
+        }
+
         val messages = api.getInbox()
         if (messages.isEmpty()) return
         Log.d("Inbox: ${messages.size} message(s) pending")
@@ -78,6 +106,15 @@ internal class InAppHandler(
             val cfg = (m["config"] as? Map<String, Any?>) ?: emptyMap()
             dispatchToMessageHost(messageId, kind, cfg)
         }
+    }
+
+    /** Re-queue a message that had nowhere to render. Oldest dropped at the cap. */
+    private fun holdForNextPoll(messageId: String, actionType: String, cfg: Map<String, Any?>) {
+        synchronized(pending) {
+            if (pending.size >= pendingMax) pending.pollFirst()
+            pending.addLast(Triple(messageId, actionType, cfg))
+        }
+        Log.d("No foreground activity — message $messageId held for next poll")
     }
 
     /**
@@ -120,7 +157,13 @@ internal class InAppHandler(
         mainHandler.post {
             val activity = Dijji.currentActivity()
             if (activity == null) {
-                Log.d("No foreground activity — message $messageId deferred")
+                // Do NOT drop it — the server has already marked it delivered.
+                holdForNextPoll(messageId, actionType, cfg)
+                return@post
+            }
+            if (activity.isFinishing || activity.isDestroyed) {
+                // Mid-transition (launch, rotation, logout). Same deal.
+                holdForNextPoll(messageId, actionType, cfg)
                 return@post
             }
             try {
@@ -128,6 +171,8 @@ internal class InAppHandler(
                     .getField("INSTANCE").get(null)
                 show.invoke(hostInstance, activity, messageId, actionType, cfg)
             } catch (e: Exception) {
+                // A render failure is not recoverable by retrying against the
+                // same activity, so this one is logged and let go.
                 Log.w("MessageHost.show threw: ${e.message}")
             }
         }
