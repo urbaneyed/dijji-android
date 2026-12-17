@@ -50,6 +50,65 @@ public object MessageHost {
     }
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    // ───── Dialog sizing helpers ─────
+    //
+    // Window.setLayout() only sticks once the window is ATTACHED. Calling it
+    // while building the Dialog — before setContentView()/show() — is silently
+    // discarded when the window attaches, and the dialog falls back to the
+    // theme default of WRAP_CONTENT.
+    //
+    // That alone is survivable, but combined with a card whose children are
+    // all MATCH_PARENT it is not: under a WRAP_CONTENT parent, MATCH_PARENT
+    // children can't drive width, so the card collapses to the width of its
+    // widest FIXED-size child — in practice the 32dp close button — and every
+    // line of text wraps one or two characters wide. That is exactly what
+    // Kaabil shipped on 2026-12-17.
+    //
+    // Rule: give the container/card explicit layout params, and call
+    // expandDialog() AFTER show(), never during construction.
+
+    /** Centred-card width: screen minus margins, capped so tablets look sane. */
+    private fun cardWidthPx(activity: Activity, marginDp: Int = 24, maxDp: Int = 420): Int {
+        val dm = activity.resources.displayMetrics
+        val available = dm.widthPixels - (2 * marginDp * dm.density).toInt()
+        val cap = (maxDp * dm.density).toInt()
+        val floor = (260 * dm.density).toInt()
+        return minOf(available, cap).coerceAtLeast(minOf(floor, available))
+    }
+
+    /** Must be called AFTER dialog.show() — see note above. */
+    private fun expandDialog(dialog: android.app.Dialog) {
+        runCatching {
+            dialog.window?.setLayout(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT
+            )
+        }
+    }
+
+    /**
+     * Wrap a card in a vertical ScrollView so long copy scrolls instead of
+     * being clipped off the bottom of the screen. The scroll view itself is
+     * height-WRAP so short messages still sit centred rather than stretched.
+     */
+    private fun scrollWrap(activity: Activity, child: View, widthPx: Int): View =
+        android.widget.ScrollView(activity).apply {
+            isFillViewport = false
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            // The card draws an elevation shadow outside its own bounds; without
+            // these two the ScrollView clips it and the card looks flat-edged.
+            clipToPadding = false
+            clipChildren = false
+            layoutParams = LinearLayout.LayoutParams(widthPx, ViewGroup.LayoutParams.WRAP_CONTENT)
+            addView(
+                child,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+
     /**
      * Pluggable POST sink for the in_app_survey renderer. dijji-core wires
      * this in [com.dijji.sdk.Dijji.init] (via reflection on the auto-generated
@@ -202,6 +261,17 @@ public object MessageHost {
 
         root.addView(container, frame)
         Dijji.trackPushEvent("in_app_shown", pushId = id)
+
+        // Auto-dismiss. The composer has always offered a `duration_ms` field
+        // and this renderer has always ignored it, so every banner sat on the
+        // screen until the user found the close button. 0 / absent = sticky.
+        val durationMs = (cfg["duration_ms"] as? Number)?.toLong()
+            ?: cfg["duration_ms"]?.toString()?.toLongOrNull()
+        if (durationMs != null && durationMs > 0) {
+            mainHandler.postDelayed({
+                runCatching { (container.parent as? ViewGroup)?.removeView(container) }
+            }, durationMs.coerceIn(1_000L, 60_000L))
+        }
     }
 
     // ───── Bottom sheet: image + title + body + optional CTA ─────
@@ -315,24 +385,28 @@ public object MessageHost {
         val dialog = android.app.Dialog(activity).apply {
             window?.requestFeature(android.view.Window.FEATURE_NO_TITLE)
             window?.setBackgroundDrawable(ColorDrawable(Color.parseColor("#CC000000")))
-            window?.setLayout(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.MATCH_PARENT
-            )
             setCancelable(true)
         }
 
         val dp = activity.resources.displayMetrics.density
         val pad = (28 * dp).toInt()
+        val cardW = cardWidthPx(activity)
 
         val container = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(pad, pad, pad, pad)
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
         }
 
         val card = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                cardW, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
             background = GradientDrawable().apply {
                 cornerRadius = 20 * dp
                 setColor(Color.parseColor("#0F0F18"))
@@ -359,6 +433,10 @@ public object MessageHost {
         val cardInner = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad, pad, pad)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
         }
 
         val close = ImageButton(activity).apply {
@@ -368,7 +446,10 @@ public object MessageHost {
             val lp = LinearLayout.LayoutParams((32 * dp).toInt(), (32 * dp).toInt())
             lp.gravity = Gravity.END
             layoutParams = lp
-            setOnClickListener { dialog.dismiss() }
+            setOnClickListener {
+                Dijji.trackPushEvent("in_app_dismissed", pushId = id)
+                dialog.dismiss()
+            }
         }
         cardInner.addView(close)
 
@@ -418,12 +499,13 @@ public object MessageHost {
         }
 
         card.addView(cardInner)
-        container.addView(card)
+        container.addView(scrollWrap(activity, card, cardW))
         dialog.setContentView(container)
         dialog.setOnCancelListener {
             Dijji.trackPushEvent("in_app_dismissed", pushId = id)
         }
         dialog.show()
+        expandDialog(dialog)   // AFTER show() — see cardWidthPx/expandDialog notes
         Dijji.trackPushEvent("in_app_shown", pushId = id)
     }
 
@@ -441,24 +523,28 @@ public object MessageHost {
         val dialog = android.app.Dialog(activity).apply {
             window?.requestFeature(android.view.Window.FEATURE_NO_TITLE)
             window?.setBackgroundDrawable(ColorDrawable(Color.parseColor("#CC000000")))
-            window?.setLayout(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.MATCH_PARENT
-            )
             setCancelable(true)
         }
 
         val dp = activity.resources.displayMetrics.density
         val pad = (24 * dp).toInt()
+        val cardW = cardWidthPx(activity)
 
         val container = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(pad, pad, pad, pad)
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
         }
 
         val card = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                cardW, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
             background = GradientDrawable().apply {
                 cornerRadius = 24 * dp
                 setColor(Color.parseColor("#12121C"))
@@ -525,6 +611,10 @@ public object MessageHost {
         val cardInner = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, (22 * dp).toInt(), pad, pad)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
         }
 
         if (title.isNotBlank()) {
@@ -589,12 +679,13 @@ public object MessageHost {
         }
 
         card.addView(cardInner)
-        container.addView(card)
+        container.addView(scrollWrap(activity, card, cardW))
         dialog.setContentView(container)
         dialog.setOnCancelListener {
             Dijji.trackPushEvent("in_app_dismissed", pushId = id)
         }
         dialog.show()
+        expandDialog(dialog)   // AFTER show() — see cardWidthPx/expandDialog notes
         Dijji.trackPushEvent("in_app_shown", pushId = id)
     }
 
@@ -864,24 +955,28 @@ public object MessageHost {
         val dialog = android.app.Dialog(activity).apply {
             window?.requestFeature(android.view.Window.FEATURE_NO_TITLE)
             window?.setBackgroundDrawable(ColorDrawable(Color.parseColor("#CC000000")))
-            window?.setLayout(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.MATCH_PARENT
-            )
             setCancelable(true)
         }
 
         val dp = activity.resources.displayMetrics.density
         val pad = (24 * dp).toInt()
+        val cardW = cardWidthPx(activity)
 
         val container = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(pad, pad, pad, pad)
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
         }
 
         val card = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                cardW, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
             background = GradientDrawable().apply {
                 cornerRadius = 20 * dp
                 setColor(Color.parseColor("#0F0F18"))
@@ -904,6 +999,10 @@ public object MessageHost {
         val cardInner = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad, pad, pad)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
         }
 
         if (title.isNotBlank()) {
@@ -988,7 +1087,7 @@ public object MessageHost {
         if (ctaBtn != null) cardInner.addView(ctaBtn)
 
         card.addView(cardInner)
-        container.addView(card)
+        container.addView(scrollWrap(activity, card, cardW))
         dialog.setContentView(container)
         dialog.setOnCancelListener {
             Dijji.trackPushEvent("in_app_dismissed", pushId = id)
@@ -1021,6 +1120,7 @@ public object MessageHost {
         tick.run()
 
         dialog.show()
+        expandDialog(dialog)   // AFTER show() — see cardWidthPx/expandDialog notes
         Dijji.trackPushEvent("in_app_shown", pushId = id)
     }
 
