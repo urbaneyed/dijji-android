@@ -24,7 +24,15 @@ internal class InAppHandler(
     private val api: Api,
     private val ids: Ids,
 ) {
-    private val coroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // An analytics SDK must never be able to take the host app down.
+    // SupervisorJob alone does not do that: with no handler installed, an
+    // uncaught throwable from a child coroutine reaches the thread's default
+    // uncaught-exception handler and crashes the process. That matters most
+    // for Error subclasses (NoSuchMethodError on an API-guard miss, OOM),
+    // which `catch (e: Exception)` would not stop either.
+    private val coroutineScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + DijjiSafeScope.handler
+    )
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pollJob: Job? = null
 
@@ -36,7 +44,18 @@ internal class InAppHandler(
         if (pollJob?.isActive == true) return
         pollJob = coroutineScope.launch {
             while (true) {
-                pollOnce()
+                // Per-iteration catch, NOT around the loop. A throw from one
+                // poll (flaky network, malformed payload) must not end the
+                // loop — if it did, in-app messages would stop for the rest
+                // of the app's lifetime with no symptom other than silence.
+                // CancellationException is rethrown so stop() still works.
+                try {
+                    pollOnce()
+                } catch (c: kotlinx.coroutines.CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    Log.w("Inbox poll failed, retrying next tick: ${t.message}")
+                }
                 delay(pollSeconds * 1000L)
             }
         }

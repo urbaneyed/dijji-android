@@ -27,7 +27,15 @@ internal class EventQueue(
     private val properties: Properties,
     private val crash: CrashHandler,
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // An analytics SDK must never be able to take the host app down.
+    // SupervisorJob alone does not do that: with no handler installed, an
+    // uncaught throwable from a child coroutine reaches the thread's default
+    // uncaught-exception handler and crashes the process. That matters most
+    // for Error subclasses (NoSuchMethodError on an API-guard miss, OOM),
+    // which `catch (e: Exception)` would not stop either.
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + DijjiSafeScope.handler
+    )
     private val mutex = Mutex()
     private val buffer: ArrayDeque<Map<String, Any?>> = ArrayDeque()
     private val maxSize: Int = 500 // config read via Dijji on wire; hardcoded for v0
