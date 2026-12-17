@@ -9,6 +9,10 @@ android {
 
     defaultConfig {
         minSdk = 24
+        // dijji-core reaches MessageHost by Class.forName, which R8 cannot
+        // see. Without these rules in-app messages vanish from release
+        // builds and nothing reports it. See consumer-rules.pro.
+        consumerProguardFiles("consumer-rules.pro")
     }
 
     compileOptions {
