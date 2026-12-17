@@ -67,6 +67,23 @@ public object MessageHost {
     // Rule: give the container/card explicit layout params, and call
     // expandDialog() AFTER show(), never during construction.
 
+    /**
+     * Height of the status bar (top=true) or navigation bar (top=false).
+     *
+     * Read from the platform's own dimen resources rather than WindowInsets:
+     * rootWindowInsets is API 23 and these modules are consumed by apps on
+     * minSdk 21, and insets are only populated once the view is attached —
+     * we need the number before we attach. The resource lookup works on every
+     * API level and is correct on effectively all devices; worst case on an
+     * exotic cutout we are a few dp out, which a 16dp margin absorbs.
+     */
+    private fun systemBarInsetPx(activity: Activity, top: Boolean): Int = runCatching {
+        val res = activity.resources
+        val name = if (top) "status_bar_height" else "navigation_bar_height"
+        val resId = res.getIdentifier(name, "dimen", "android")
+        if (resId > 0) res.getDimensionPixelSize(resId) else 0
+    }.getOrDefault(0)
+
     /** Centred-card width: screen minus margins, capped so tablets look sane. */
     private fun cardWidthPx(activity: Activity, marginDp: Int = 24, maxDp: Int = 420): Int {
         val dm = activity.resources.displayMetrics
@@ -163,9 +180,19 @@ public object MessageHost {
         val dp = activity.resources.displayMetrics.density
         val pad = (14 * dp).toInt()
 
+        // Container is VERTICAL: a content row, then the CTA on its own row.
+        //
+        // It used to be one HORIZONTAL row holding everything, with the text
+        // column on weight=1 and the CTA at WRAP_CONTENT. A weighted child
+        // only gets what its fixed-width siblings leave behind, and a CTA
+        // like "JOIN LIVE WEBINAR" measures ~192dp once MaterialButton adds
+        // its 24dp side padding. On a 392dp phone that left about 30dp for
+        // the text, so every line wrapped after three or four characters.
+        //
+        // Giving the CTA its own row is also what the Material banner spec
+        // does, and it stops CTA length from being able to break the layout.
         val container = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.VERTICAL
             setPadding(pad, pad, pad, pad)
             background = GradientDrawable().apply {
                 cornerRadius = 12 * dp
@@ -175,13 +202,23 @@ public object MessageHost {
             elevation = 16 * dp
         }
 
+        val row = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        container.addView(row)
+
         val accentBar = View(activity).apply {
             layoutParams = LinearLayout.LayoutParams((3 * dp).toInt(), (40 * dp).toInt()).apply {
                 marginEnd = (12 * dp).toInt()
             }
             background = ColorDrawable(accent)
         }
-        container.addView(accentBar)
+        row.addView(accentBar)
 
         // Optional left thumbnail
         if (!imageUrl.isNullOrBlank()) {
@@ -195,12 +232,15 @@ public object MessageHost {
                     setColor(Color.parseColor("#1a1a24"))
                 }
             }
-            container.addView(thumb)
+            row.addView(thumb)
             loadImageInto(thumb, imageUrl)
         }
 
         val textCol = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
+            // min-width 0 so the weighted column can actually shrink below its
+            // content width instead of pushing the row wider than the screen.
+            minimumWidth = 0
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         if (title.isNotBlank()) {
@@ -209,6 +249,9 @@ public object MessageHost {
                 setTextColor(Color.WHITE)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
+                // Bounded, or a long headline turns a banner into a wall.
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
             })
         }
         if (body.isNotBlank()) {
@@ -220,31 +263,26 @@ public object MessageHost {
                 ellipsize = TextUtils.TruncateAt.END
             })
         }
-        container.addView(textCol)
+        row.addView(textCol)
 
+        // We attach to the decor view, which spans the WHOLE screen including
+        // the status and navigation bars. A flat 16dp top margin therefore put
+        // the banner underneath the status bar and clipped its first line.
+        // Offset by the real system-bar height.
         val frame = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.WRAP_CONTENT
         ).apply {
-            gravity = if (position == "bottom") Gravity.BOTTOM else Gravity.TOP
+            val atBottom = position == "bottom"
+            gravity = if (atBottom) Gravity.BOTTOM else Gravity.TOP
             val margin = (16 * dp).toInt()
-            setMargins(margin, margin, margin, margin)
-        }
-
-        if (!ctaText.isNullOrBlank()) {
-            container.addView(MaterialButton(activity).apply {
-                text = ctaText
-                setBackgroundColor(accent)
-                setTextColor(Color.WHITE)
-                val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                lp.marginStart = (12 * dp).toInt()
-                layoutParams = lp
-                setOnClickListener {
-                    Dijji.trackPushEvent("in_app_clicked", pushId = id)
-                    navigateDeepLink(activity, cfg["cta_url"]?.toString())
-                    (container.parent as? ViewGroup)?.removeView(container)
-                }
-            })
+            val inset = systemBarInsetPx(activity, top = !atBottom)
+            setMargins(
+                margin,
+                if (atBottom) margin else margin + inset,
+                margin,
+                if (atBottom) margin + inset else margin
+            )
         }
 
         val closeBtn = ImageButton(activity).apply {
@@ -257,7 +295,39 @@ public object MessageHost {
                 (container.parent as? ViewGroup)?.removeView(container)
             }
         }
-        container.addView(closeBtn)
+        row.addView(closeBtn)
+
+        // CTA on its own row, right-aligned. WRAP_CONTENT so a short label
+        // ("Open") stays compact, but it can never starve the text above it:
+        // a long label just grows leftward and is capped by the container.
+        if (!ctaText.isNullOrBlank()) {
+            container.addView(MaterialButton(activity).apply {
+                text = ctaText
+                setBackgroundColor(accent)
+                setTextColor(Color.WHITE)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                cornerRadius = (8 * dp).toInt()
+                // MaterialButton ships an 88dp minWidth and 6dp vertical insets
+                // that make a compact banner row taller than it needs to be.
+                minWidth = 0
+                minimumWidth = 0
+                insetTop = 0
+                insetBottom = 0
+                setPadding((16 * dp).toInt(), (10 * dp).toInt(), (16 * dp).toInt(), (10 * dp).toInt())
+                val lp = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+                lp.gravity = Gravity.END
+                lp.topMargin = (10 * dp).toInt()
+                layoutParams = lp
+                setOnClickListener {
+                    Dijji.trackPushEvent("in_app_clicked", pushId = id)
+                    navigateDeepLink(activity, cfg["cta_url"]?.toString())
+                    (container.parent as? ViewGroup)?.removeView(container)
+                }
+            })
+        }
 
         root.addView(container, frame)
         Dijji.trackPushEvent("in_app_shown", pushId = id)
