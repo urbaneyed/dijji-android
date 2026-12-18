@@ -20,7 +20,6 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.dijji.sdk.Dijji
 import com.google.android.material.bottomsheet.BottomSheetDialog
-import com.google.android.material.button.MaterialButton
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
@@ -91,6 +90,48 @@ public object MessageHost {
         val cap = (maxDp * dm.density).toInt()
         val floor = (260 * dm.density).toInt()
         return minOf(available, cap).coerceAtLeast(minOf(floor, available))
+    }
+
+    /**
+     * A CTA button that works in ANY host app.
+     *
+     * This used to be a MaterialButton. Material Components refuses to inflate
+     * unless the host activity's theme descends from Theme.MaterialComponents,
+     * and throws IllegalArgumentException from its constructor when it does
+     * not. Kaabil's theme is Theme.AppCompat.Light.NoActionBar, so every
+     * message carrying a CTA threw before it was ever attached — banner,
+     * bottom sheet, modal, hero and countdown alike. Proven on an emulator
+     * 2026-12-18: a banner with no cta_text rendered, the same banner with
+     * cta_text did not.
+     *
+     * An analytics SDK must not dictate the host app's theme, and we already
+     * draw every other surface ourselves with GradientDrawable. So the button
+     * is drawn the same way: a plain TextView, no Material, no theme contract.
+     */
+    private fun ctaButton(
+        activity: Activity,
+        label: String,
+        accent: Int,
+        onClick: () -> Unit,
+    ): TextView {
+        val dp = activity.resources.displayMetrics.density
+        return TextView(activity).apply {
+            text = label
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            isClickable = true
+            isFocusable = true
+            setPadding((18 * dp).toInt(), (12 * dp).toInt(), (18 * dp).toInt(), (12 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 8 * dp
+                setColor(accent)
+            }
+            setOnClickListener { onClick() }
+        }
     }
 
     /** Must be called AFTER dialog.show() — see note above. */
@@ -301,32 +342,20 @@ public object MessageHost {
         // ("Open") stays compact, but it can never starve the text above it:
         // a long label just grows leftward and is capped by the container.
         if (!ctaText.isNullOrBlank()) {
-            container.addView(MaterialButton(activity).apply {
-                text = ctaText
-                setBackgroundColor(accent)
-                setTextColor(Color.WHITE)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-                cornerRadius = (8 * dp).toInt()
-                // MaterialButton ships an 88dp minWidth and 6dp vertical insets
-                // that make a compact banner row taller than it needs to be.
-                minWidth = 0
-                minimumWidth = 0
-                insetTop = 0
-                insetBottom = 0
-                setPadding((16 * dp).toInt(), (10 * dp).toInt(), (16 * dp).toInt(), (10 * dp).toInt())
-                val lp = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                )
-                lp.gravity = Gravity.END
-                lp.topMargin = (10 * dp).toInt()
-                layoutParams = lp
-                setOnClickListener {
+            container.addView(
+                ctaButton(activity, ctaText, accent) {
                     Dijji.trackPushEvent("in_app_clicked", pushId = id)
                     navigateDeepLink(activity, cfg["cta_url"]?.toString())
                     (container.parent as? ViewGroup)?.removeView(container)
+                }.apply {
+                    val lp = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                    lp.gravity = Gravity.END
+                    lp.topMargin = (10 * dp).toInt()
+                    layoutParams = lp
                 }
-            })
+            )
         }
 
         root.addView(container, frame)
@@ -418,20 +447,17 @@ public object MessageHost {
         }
 
         if (!ctaText.isNullOrBlank()) {
-            root.addView(MaterialButton(activity).apply {
-                text = ctaText
-                setBackgroundColor(accent)
-                setTextColor(Color.WHITE)
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, (48 * dp).toInt()
-                )
-                cornerRadius = (10 * dp).toInt()
-                setOnClickListener {
+            root.addView(
+                ctaButton(activity, ctaText, accent) {
                     Dijji.trackPushEvent("in_app_clicked", pushId = id)
                     navigateDeepLink(activity, ctaUrl)
                     dialog.dismiss()
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, (48 * dp).toInt()
+                    )
                 }
-            })
+            )
         }
 
         dialog.setContentView(root)
@@ -552,20 +578,17 @@ public object MessageHost {
         }
 
         if (!ctaText.isNullOrBlank()) {
-            cardInner.addView(MaterialButton(activity).apply {
-                text = ctaText
-                setBackgroundColor(accent)
-                setTextColor(Color.WHITE)
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, (48 * dp).toInt()
-                )
-                cornerRadius = (10 * dp).toInt()
-                setOnClickListener {
+            cardInner.addView(
+                ctaButton(activity, ctaText, accent) {
                     Dijji.trackPushEvent("in_app_clicked", pushId = id)
                     navigateDeepLink(activity, ctaUrl)
                     dialog.dismiss()
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, (48 * dp).toInt()
+                    )
                 }
-            })
+            )
         }
 
         card.addView(cardInner)
@@ -715,20 +738,17 @@ public object MessageHost {
             })
         }
         if (!ctaText.isNullOrBlank()) {
-            cardInner.addView(MaterialButton(activity).apply {
-                text = ctaText
-                setBackgroundColor(accent)
-                setTextColor(Color.WHITE)
-                cornerRadius = (10 * dp).toInt()
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, (52 * dp).toInt()
-                )
-                setOnClickListener {
+            cardInner.addView(
+                ctaButton(activity, ctaText, accent) {
                     Dijji.trackPushEvent("in_app_clicked", pushId = id)
                     navigateDeepLink(activity, ctaUrl)
                     dialog.dismiss()
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, (52 * dp).toInt()
+                    )
                 }
-            })
+            )
         }
         if (!secondaryCta.isNullOrBlank()) {
             cardInner.addView(TextView(activity).apply {
@@ -1140,18 +1160,15 @@ public object MessageHost {
             })
         }
 
-        val ctaBtn = if (!ctaText.isNullOrBlank()) MaterialButton(activity).apply {
-            text = ctaText
-            setBackgroundColor(accent)
-            setTextColor(Color.WHITE)
-            cornerRadius = (10 * dp).toInt()
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, (52 * dp).toInt()
-            ).apply { topMargin = (22 * dp).toInt() }
-            setOnClickListener {
+        val ctaBtn = if (!ctaText.isNullOrBlank()) {
+            ctaButton(activity, ctaText, accent) {
                 Dijji.trackPushEvent("in_app_clicked", pushId = id)
                 navigateDeepLink(activity, ctaUrl)
                 dialog.dismiss()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, (52 * dp).toInt()
+                ).apply { topMargin = (22 * dp).toInt() }
             }
         } else null
         if (ctaBtn != null) cardInner.addView(ctaBtn)

@@ -138,7 +138,12 @@ internal class InAppHandler(
             messageHostShow = try {
                 val cls = Class.forName("com.dijji.messages.MessageHost")
                 val instance = cls.getField("INSTANCE").get(null) // Kotlin object singleton
-                cls.methods.firstOrNull { it.name == "show" && it.parameterCount == 4 }
+                // parameterTypes.size, NOT parameterCount: Method.getParameterCount()
+                // is API 26, and these modules ship to apps on minSdk 21. On
+                // Android 5-7 that call throws NoSuchMethodError, the resolve
+                // is cached as failed, and in-app messages are dead for the
+                // whole process lifetime. parameterTypes has existed since API 1.
+                cls.methods.firstOrNull { it.name == "show" && it.parameterTypes.size == 4 }
                     ?.also { /* instance method — will invoke on INSTANCE */ }
                     ?: run {
                         Log.w("dijji-messages found but MessageHost.show(4-arg) not visible")
@@ -173,7 +178,16 @@ internal class InAppHandler(
             } catch (e: Exception) {
                 // A render failure is not recoverable by retrying against the
                 // same activity, so this one is logged and let go.
-                Log.w("MessageHost.show threw: ${e.message}")
+                //
+                // Unwrap first. show() is invoked reflectively, so anything it
+                // throws arrives as InvocationTargetException, whose own
+                // message is ALWAYS null -- the real failure is in .cause.
+                // Logging e.message alone printed a bare "threw: null" and
+                // cost hours of guessing on 2026-12-18, when the real cause
+                // was MaterialButton refusing a non-Material host theme.
+                val cause = (e as? java.lang.reflect.InvocationTargetException)?.targetException ?: e
+                Log.w("MessageHost.show threw: ${cause.javaClass.name}: ${cause.message}")
+                cause.stackTrace.take(4).forEach { Log.w("    at $it") }
             }
         }
     }
