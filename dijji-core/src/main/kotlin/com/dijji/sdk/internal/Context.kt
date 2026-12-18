@@ -107,15 +107,42 @@ internal class Context(private val appCtx: AndroidContext) {
 
     // ── Live readings (recomputed per flush) ──────────────────────
 
+    /**
+     * ConnectivityManager.getActiveNetwork() and getNetworkCapabilities() are
+     * API 23. The modules declare minSdk 24, so lint is satisfied — but a host
+     * app on a lower minSdk that pulls us in with tools:overrideLibrary will
+     * run this on API 21/22 and get NoSuchMethodError.
+     *
+     * That is not survivable where it is called from. networkType() runs on
+     * every Context.snapshot(), i.e. on every /t/app/collect batch, the first
+     * of which is app_open; and NoSuchMethodError extends Error, not
+     * Exception, so `catch (e: Exception)` does not stop it. EventQueue's
+     * scope has no CoroutineExceptionHandler, so it reaches the thread's
+     * default handler and takes the app down on launch.
+     *
+     * Kaabil ships minSdk 21, so this is a real crash on Android 5.0/5.1.
+     * Guarded with a legacy fallback rather than raising their minSdk.
+     */
     fun networkType(): String {
         val cm = appCtx.getSystemService(AndroidContext.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return "unknown"
-        val net = cm.activeNetwork ?: return "none"
-        val caps = cm.getNetworkCapabilities(net) ?: return "none"
-        return when {
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val net = cm.activeNetwork ?: return "none"
+            val caps = cm.getNetworkCapabilities(net) ?: return "none"
+            return when {
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+                else -> "other"
+            }
+        }
+        @Suppress("DEPRECATION")
+        val info = cm.activeNetworkInfo ?: return "none"
+        @Suppress("DEPRECATION")
+        return when (info.type) {
+            ConnectivityManager.TYPE_WIFI -> "wifi"
+            ConnectivityManager.TYPE_MOBILE -> "cellular"
+            ConnectivityManager.TYPE_ETHERNET -> "ethernet"
             else -> "other"
         }
     }
@@ -123,8 +150,12 @@ internal class Context(private val appCtx: AndroidContext) {
     fun hasNetwork(): Boolean {
         val cm = appCtx.getSystemService(AndroidContext.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return false
-        val caps = cm.getNetworkCapabilities(cm.activeNetwork ?: return false) ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val caps = cm.getNetworkCapabilities(cm.activeNetwork ?: return false) ?: return false
+            return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }
+        @Suppress("DEPRECATION")
+        return cm.activeNetworkInfo?.isConnected == true
     }
 
     fun isDarkMode(): Boolean {

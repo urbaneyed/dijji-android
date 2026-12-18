@@ -20,7 +20,15 @@ internal class Rules(
     private val appCtx: AndroidContext,
     private val api: Api,
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // An analytics SDK must never be able to take the host app down.
+    // SupervisorJob alone does not do that: with no handler installed, an
+    // uncaught throwable from a child coroutine reaches the thread's default
+    // uncaught-exception handler and crashes the process. That matters most
+    // for Error subclasses (NoSuchMethodError on an API-guard miss, OOM),
+    // which `catch (e: Exception)` would not stop either.
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + DijjiSafeScope.handler
+    )
 
     @Volatile var mobileEnabled: Boolean = true
     @Volatile var rolloutPct: Int = 100
