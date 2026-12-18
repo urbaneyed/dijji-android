@@ -134,6 +134,91 @@ public object MessageHost {
         }
     }
 
+    // ───── Light-surface building blocks ─────
+    //
+    // These mirror the dashboard preview's CSS exactly, so what a marketer
+    // sees in triggers/playground.php is what the phone draws. Keep them in
+    // step: if the preview CSS changes, change these.
+
+    /** .tpgm-sheet — white, 16dp top corners, 18dp padding. */
+    private fun sheetSurface(activity: Activity, pad: Int): LinearLayout {
+        val dp = activity.resources.displayMetrics.density
+        return LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, pad)
+            background = GradientDrawable().apply {
+                val r = 16 * dp
+                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+                setColor(Color.WHITE)
+            }
+        }
+    }
+
+    /** .tpgm-sheet .grab — 36x4, #ddd, centred, 14dp below. */
+    private fun grabHandle(activity: Activity): View {
+        val dp = activity.resources.displayMetrics.density
+        return View(activity).apply {
+            layoutParams = LinearLayout.LayoutParams((36 * dp).toInt(), (4 * dp).toInt()).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = (14 * dp).toInt()
+            }
+            background = GradientDrawable().apply {
+                cornerRadius = 2 * dp
+                setColor(Color.parseColor("#DDDDDD"))
+            }
+        }
+    }
+
+    /** h3 — #111, 600 weight. */
+    private fun sheetTitle(activity: Activity, text: String, sp: Float, marginBottom: Int): TextView =
+        TextView(activity).apply {
+            this.text = text
+            setTextColor(Color.parseColor("#111111"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = marginBottom }
+        }
+
+    /** p — 13px, grey, line-height 1.5. */
+    private fun sheetBody(activity: Activity, text: String, hex: String, marginBottom: Int): TextView =
+        TextView(activity).apply {
+            this.text = text
+            setTextColor(Color.parseColor(hex))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setLineSpacing(0f, 1.5f)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = marginBottom }
+        }
+
+    /** .cta on a light surface — full width, accent fill, white label, r8. */
+    private fun lightCta(
+        activity: Activity, label: String, accent: Int, onClick: () -> Unit
+    ): TextView {
+        val dp = activity.resources.displayMetrics.density
+        return TextView(activity).apply {
+            text = label
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            isClickable = true
+            setPadding((16 * dp).toInt(), (12 * dp).toInt(), (16 * dp).toInt(), (12 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 8 * dp
+                setColor(accent)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener { onClick() }
+        }
+    }
+
     /** Must be called AFTER dialog.show() — see note above. */
     private fun expandDialog(dialog: android.app.Dialog) {
         runCatching {
@@ -209,6 +294,22 @@ public object MessageHost {
 
     // ───── Banner: top or bottom strip, non-blocking ─────
 
+    /**
+     * Banner — matches the dashboard preview (.tpgm-banner in triggers/playground.php):
+     *
+     *     background: var(--acc);  color:#fff;  padding:14px 16px;
+     *     left:0; right:0; top:40px        (edge to edge, under the status bar)
+     *     .ttl 14px/600               .bdy 12px, opacity .9
+     *
+     * It used to draw a near-black #111118 card with the accent reduced to a
+     * 3dp edge, inset by 16dp margins. Nobody designed that: the dashboard has
+     * always previewed an accent-filled, edge-to-edge strip, so a marketer
+     * picking #7088FF got a black card with a thin blue line. Kaabil, 2026-12.
+     *
+     * The preview shows title + body only, but the trigger form also offers
+     * image_url and cta_text for this format, so both are rendered here --
+     * styled for an accent background (white pill CTA, accent label).
+     */
     private fun renderBanner(activity: Activity, id: String, cfg: Map<String, Any?>) {
         val root = activity.window.decorView as? ViewGroup ?: return
         val title = cfg["title"]?.toString().orEmpty()
@@ -216,52 +317,35 @@ public object MessageHost {
         val ctaText = cfg["cta_text"]?.toString()
         val imageUrl = cfg["image_url"]?.toString()
         val position = (cfg["position"]?.toString() ?: "top").lowercase()
-        val accent = parseColor(cfg["accent"]?.toString(), 0xFF7C3AED.toInt())
+        val accent = parseColor(cfg["accent"]?.toString(), 0xFF7A8CFF.toInt())
 
         val dp = activity.resources.displayMetrics.density
-        val pad = (14 * dp).toInt()
+        val padH = (16 * dp).toInt()
+        val padV = (14 * dp).toInt()
+        val atBottom = position == "bottom"
+        val inset = systemBarInsetPx(activity, top = !atBottom)
 
-        // Container is VERTICAL: a content row, then the CTA on its own row.
-        //
-        // It used to be one HORIZONTAL row holding everything, with the text
-        // column on weight=1 and the CTA at WRAP_CONTENT. A weighted child
-        // only gets what its fixed-width siblings leave behind, and a CTA
-        // like "JOIN LIVE WEBINAR" measures ~192dp once MaterialButton adds
-        // its 24dp side padding. On a 392dp phone that left about 30dp for
-        // the text, so every line wrapped after three or four characters.
-        //
-        // Giving the CTA its own row is also what the Material banner spec
-        // does, and it stops CTA length from being able to break the layout.
         val container = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad, pad, pad)
-            background = GradientDrawable().apply {
-                cornerRadius = 12 * dp
-                setColor(Color.parseColor("#111118"))
-                setStroke((1 * dp).toInt(), accent and 0x40FFFFFF.toInt())
-            }
-            elevation = 16 * dp
+            setBackgroundColor(accent)
+            elevation = 12 * dp
+            setPadding(
+                padH,
+                if (atBottom) padV else padV + inset,
+                padH,
+                if (atBottom) padV + inset else padV
+            )
         }
 
         val row = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
         container.addView(row)
 
-        val accentBar = View(activity).apply {
-            layoutParams = LinearLayout.LayoutParams((3 * dp).toInt(), (40 * dp).toInt()).apply {
-                marginEnd = (12 * dp).toInt()
-            }
-            background = ColorDrawable(accent)
-        }
-        row.addView(accentBar)
-
-        // Optional left thumbnail
         if (!imageUrl.isNullOrBlank()) {
             val thumb = ImageView(activity).apply {
                 layoutParams = LinearLayout.LayoutParams((40 * dp).toInt(), (40 * dp).toInt()).apply {
@@ -270,8 +354,9 @@ public object MessageHost {
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 background = GradientDrawable().apply {
                     cornerRadius = 8 * dp
-                    setColor(Color.parseColor("#1a1a24"))
+                    setColor(Color.parseColor("#33FFFFFF"))
                 }
+                clipToOutline = true
             }
             row.addView(thumb)
             loadImageInto(thumb, imageUrl)
@@ -279,8 +364,6 @@ public object MessageHost {
 
         val textCol = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            // min-width 0 so the weighted column can actually shrink below its
-            // content width instead of pushing the row wider than the screen.
             minimumWidth = 0
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
@@ -290,7 +373,6 @@ public object MessageHost {
                 setTextColor(Color.WHITE)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
-                // Bounded, or a long headline turns a banner into a wall.
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
             })
@@ -298,39 +380,21 @@ public object MessageHost {
         if (body.isNotBlank()) {
             textCol.addView(TextView(activity).apply {
                 text = body
-                setTextColor(Color.parseColor("#D1D5DB"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                setTextColor(Color.WHITE)
+                alpha = 0.9f
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
             })
         }
         row.addView(textCol)
 
-        // We attach to the decor view, which spans the WHOLE screen including
-        // the status and navigation bars. A flat 16dp top margin therefore put
-        // the banner underneath the status bar and clipped its first line.
-        // Offset by the real system-bar height.
-        val frame = FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            FrameLayout.LayoutParams.WRAP_CONTENT
-        ).apply {
-            val atBottom = position == "bottom"
-            gravity = if (atBottom) Gravity.BOTTOM else Gravity.TOP
-            val margin = (16 * dp).toInt()
-            val inset = systemBarInsetPx(activity, top = !atBottom)
-            setMargins(
-                margin,
-                if (atBottom) margin else margin + inset,
-                margin,
-                if (atBottom) margin + inset else margin
-            )
-        }
-
         val closeBtn = ImageButton(activity).apply {
             setImageResource(android.R.drawable.ic_menu_close_clear_cancel)
-            setColorFilter(Color.parseColor("#6b7280"))
+            setColorFilter(Color.WHITE)
+            alpha = 0.75f
             setBackgroundColor(Color.TRANSPARENT)
-            layoutParams = LinearLayout.LayoutParams((32 * dp).toInt(), (32 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams((30 * dp).toInt(), (30 * dp).toInt())
             setOnClickListener {
                 Dijji.trackPushEvent("in_app_dismissed", pushId = id)
                 (container.parent as? ViewGroup)?.removeView(container)
@@ -338,32 +402,44 @@ public object MessageHost {
         }
         row.addView(closeBtn)
 
-        // CTA on its own row, right-aligned. WRAP_CONTENT so a short label
-        // ("Open") stays compact, but it can never starve the text above it:
-        // a long label just grows leftward and is capped by the container.
+        // White pill on the accent field — an accent-on-accent button would vanish.
         if (!ctaText.isNullOrBlank()) {
-            container.addView(
-                ctaButton(activity, ctaText, accent) {
+            container.addView(TextView(activity).apply {
+                text = ctaText
+                setTextColor(accent)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                isClickable = true
+                setPadding((18 * dp).toInt(), (10 * dp).toInt(), (18 * dp).toInt(), (10 * dp).toInt())
+                background = GradientDrawable().apply {
+                    cornerRadius = 8 * dp
+                    setColor(Color.WHITE)
+                }
+                val lp = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+                lp.gravity = Gravity.END
+                lp.topMargin = (10 * dp).toInt()
+                layoutParams = lp
+                setOnClickListener {
                     Dijji.trackPushEvent("in_app_clicked", pushId = id)
                     navigateDeepLink(activity, cfg["cta_url"]?.toString())
                     (container.parent as? ViewGroup)?.removeView(container)
-                }.apply {
-                    val lp = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                    )
-                    lp.gravity = Gravity.END
-                    lp.topMargin = (10 * dp).toInt()
-                    layoutParams = lp
                 }
-            )
+            })
         }
+
+        val frame = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT
+        ).apply { gravity = if (atBottom) Gravity.BOTTOM else Gravity.TOP }
 
         root.addView(container, frame)
         Dijji.trackPushEvent("in_app_shown", pushId = id)
 
-        // Auto-dismiss. The composer has always offered a `duration_ms` field
-        // and this renderer has always ignored it, so every banner sat on the
-        // screen until the user found the close button. 0 / absent = sticky.
         val durationMs = (cfg["duration_ms"] as? Number)?.toLong()
             ?: cfg["duration_ms"]?.toString()?.toLongOrNull()
         if (durationMs != null && durationMs > 0) {
@@ -373,236 +449,153 @@ public object MessageHost {
         }
     }
 
-    // ───── Bottom sheet: image + title + body + optional CTA ─────
-
+    /**
+     * Bottom sheet — matches .tpgm-sheet in the dashboard preview:
+     *   background:#fff; color:#111; radius 16/16/0/0; padding:18px
+     *   .grab 36x4 #ddd      .img h130 r10 mb14
+     *   h3 18px/600 mb6      p 13px #666 line-height 1.5 mb16
+     *   .cta block, accent bg, #fff, r8, p12, 500
+     * (was a near-black #0F0F18 sheet — see renderBanner for the why)
+     */
     private fun renderBottomSheet(activity: Activity, id: String, cfg: Map<String, Any?>) {
         val title = cfg["title"]?.toString().orEmpty()
         val body  = cfg["body"]?.toString().orEmpty()
         val ctaText = cfg["cta_text"]?.toString()
         val ctaUrl  = cfg["cta_url"]?.toString()
         val imageUrl = cfg["image_url"]?.toString()
-        val accent = parseColor(cfg["accent"]?.toString(), 0xFF7C3AED.toInt())
+        val accent = parseColor(cfg["accent"]?.toString(), 0xFF7A8CFF.toInt())
 
         val dialog = BottomSheetDialog(activity)
         val dp = activity.resources.displayMetrics.density
-        val pad = (24 * dp).toInt()
+        val pad = (18 * dp).toInt()
 
-        val root = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad, pad, pad)
-            background = GradientDrawable().apply {
-                val r = 16 * dp
-                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
-                setColor(Color.parseColor("#0F0F18"))
-            }
-        }
+        val root = sheetSurface(activity, pad)
+        root.addView(grabHandle(activity))
 
         if (!imageUrl.isNullOrBlank()) {
-            val imgWrap = FrameLayout(activity).apply {
+            val img = ImageView(activity).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, (130 * dp).toInt()
+                ).apply { bottomMargin = (14 * dp).toInt() }
+                scaleType = ImageView.ScaleType.CENTER_CROP
                 background = GradientDrawable().apply {
-                    cornerRadius = 12 * dp
-                    setColor(Color.parseColor("#1a1a24"))
+                    cornerRadius = 10 * dp
+                    setColor(Color.parseColor("#ECECEF"))
                 }
                 clipToOutline = true
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, (180 * dp).toInt()
-                ).apply { bottomMargin = (16 * dp).toInt() }
             }
-            val img = ImageView(activity).apply {
-                layoutParams = FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.MATCH_PARENT
-                )
-                scaleType = ImageView.ScaleType.CENTER_CROP
-            }
-            imgWrap.addView(img)
-            root.addView(imgWrap)
+            root.addView(img)
             loadImageInto(img, imageUrl)
         }
-
-        if (title.isNotBlank()) {
-            root.addView(TextView(activity).apply {
-                text = title
-                setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-                setTypeface(typeface, android.graphics.Typeface.BOLD)
-                val lp = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                )
-                lp.bottomMargin = (8 * dp).toInt()
-                layoutParams = lp
-            })
-        }
-        if (body.isNotBlank()) {
-            root.addView(TextView(activity).apply {
-                text = body
-                setTextColor(Color.parseColor("#D1D5DB"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
-                val lp = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                )
-                lp.bottomMargin = (20 * dp).toInt()
-                layoutParams = lp
-            })
-        }
-
+        if (title.isNotBlank()) root.addView(sheetTitle(activity, title, 18f, (6 * dp).toInt()))
+        if (body.isNotBlank())  root.addView(sheetBody(activity, body, "#666666", (16 * dp).toInt()))
         if (!ctaText.isNullOrBlank()) {
-            root.addView(
-                ctaButton(activity, ctaText, accent) {
-                    Dijji.trackPushEvent("in_app_clicked", pushId = id)
-                    navigateDeepLink(activity, ctaUrl)
-                    dialog.dismiss()
-                }.apply {
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, (48 * dp).toInt()
-                    )
-                }
-            )
+            root.addView(lightCta(activity, ctaText, accent) {
+                Dijji.trackPushEvent("in_app_clicked", pushId = id)
+                navigateDeepLink(activity, ctaUrl)
+                dialog.dismiss()
+            })
         }
 
         dialog.setContentView(root)
-        dialog.setOnCancelListener {
-            Dijji.trackPushEvent("in_app_dismissed", pushId = id)
-        }
+        dialog.setOnCancelListener { Dijji.trackPushEvent("in_app_dismissed", pushId = id) }
         dialog.show()
         Dijji.trackPushEvent("in_app_shown", pushId = id)
     }
 
-    // ───── Modal: full-screen overlay for critical prompts ─────
-
+    /**
+     * Modal — matches .tpgm-modal / .tpgm-scrim in the dashboard preview:
+     *   scrim rgba(0,0,0,0.45);  card #fff, #111 text, radius 14
+     *   .img h120 (full bleed)   .c padding 18
+     *   h3 17px/600 mb8          p 13px #555 line-height 1.5 mb16
+     *   .cta block, accent, #fff, r8, p11, 500, 13px
+     */
     private fun renderModal(activity: Activity, id: String, cfg: Map<String, Any?>) {
         val title = cfg["title"]?.toString().orEmpty()
         val body  = cfg["body"]?.toString().orEmpty()
         val ctaText = cfg["cta_text"]?.toString()
         val ctaUrl  = cfg["cta_url"]?.toString()
         val imageUrl = cfg["image_url"]?.toString()
-        val accent = parseColor(cfg["accent"]?.toString(), 0xFF7C3AED.toInt())
+        val accent = parseColor(cfg["accent"]?.toString(), 0xFF7A8CFF.toInt())
 
         val dialog = android.app.Dialog(activity).apply {
             window?.requestFeature(android.view.Window.FEATURE_NO_TITLE)
-            window?.setBackgroundDrawable(ColorDrawable(Color.parseColor("#CC000000")))
+            window?.setBackgroundDrawable(ColorDrawable(Color.parseColor("#73000000"))) // 0.45 alpha
             setCancelable(true)
         }
 
         val dp = activity.resources.displayMetrics.density
-        val pad = (28 * dp).toInt()
-        val cardW = cardWidthPx(activity)
+        val cardW = cardWidthPx(activity, marginDp = 18)
 
         val container = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(pad, pad, pad, pad)
+            setPadding((18 * dp).toInt(), (18 * dp).toInt(), (18 * dp).toInt(), (18 * dp).toInt())
             layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
 
         val card = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                cardW, ViewGroup.LayoutParams.WRAP_CONTENT
-            )
+            layoutParams = LinearLayout.LayoutParams(cardW, ViewGroup.LayoutParams.WRAP_CONTENT)
             background = GradientDrawable().apply {
-                cornerRadius = 20 * dp
-                setColor(Color.parseColor("#0F0F18"))
-                setStroke((1 * dp).toInt(), Color.parseColor("#2a2a3a"))
+                cornerRadius = 14 * dp
+                setColor(Color.WHITE)
             }
-            elevation = 32 * dp
+            elevation = 24 * dp
             clipToOutline = true
         }
 
         if (!imageUrl.isNullOrBlank()) {
             val img = ImageView(activity).apply {
                 layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, (180 * dp).toInt()
+                    ViewGroup.LayoutParams.MATCH_PARENT, (120 * dp).toInt()
                 )
                 scaleType = ImageView.ScaleType.CENTER_CROP
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#1a1a24"))
-                }
+                setBackgroundColor(Color.parseColor("#ECECEF"))
             }
             card.addView(img)
             loadImageInto(img, imageUrl)
         }
 
-        val cardInner = LinearLayout(activity).apply {
+        val inner = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad, pad, pad)
+            setPadding((18 * dp).toInt(), (18 * dp).toInt(), (18 * dp).toInt(), (18 * dp).toInt())
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
-
-        val close = ImageButton(activity).apply {
+        inner.addView(ImageButton(activity).apply {
             setImageResource(android.R.drawable.ic_menu_close_clear_cancel)
-            setColorFilter(Color.parseColor("#6b7280"))
+            setColorFilter(Color.parseColor("#9AA0A6"))
             setBackgroundColor(Color.TRANSPARENT)
-            val lp = LinearLayout.LayoutParams((32 * dp).toInt(), (32 * dp).toInt())
+            val lp = LinearLayout.LayoutParams((28 * dp).toInt(), (28 * dp).toInt())
             lp.gravity = Gravity.END
             layoutParams = lp
             setOnClickListener {
                 Dijji.trackPushEvent("in_app_dismissed", pushId = id)
                 dialog.dismiss()
             }
-        }
-        cardInner.addView(close)
-
-        if (title.isNotBlank()) {
-            cardInner.addView(TextView(activity).apply {
-                text = title
-                setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
-                setTypeface(typeface, android.graphics.Typeface.BOLD)
-                gravity = Gravity.CENTER_HORIZONTAL
-                val lp = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                )
-                layoutParams = lp
-            })
-        }
-        if (body.isNotBlank()) {
-            cardInner.addView(TextView(activity).apply {
-                text = body
-                setTextColor(Color.parseColor("#D1D5DB"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-                gravity = Gravity.CENTER_HORIZONTAL
-                val lp = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                )
-                lp.topMargin = (12 * dp).toInt()
-                lp.bottomMargin = (24 * dp).toInt()
-                layoutParams = lp
-            })
-        }
-
+        })
+        if (title.isNotBlank()) inner.addView(sheetTitle(activity, title, 17f, (8 * dp).toInt()))
+        if (body.isNotBlank())  inner.addView(sheetBody(activity, body, "#555555", (16 * dp).toInt()))
         if (!ctaText.isNullOrBlank()) {
-            cardInner.addView(
-                ctaButton(activity, ctaText, accent) {
-                    Dijji.trackPushEvent("in_app_clicked", pushId = id)
-                    navigateDeepLink(activity, ctaUrl)
-                    dialog.dismiss()
-                }.apply {
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, (48 * dp).toInt()
-                    )
-                }
-            )
+            inner.addView(lightCta(activity, ctaText, accent) {
+                Dijji.trackPushEvent("in_app_clicked", pushId = id)
+                navigateDeepLink(activity, ctaUrl)
+                dialog.dismiss()
+            })
         }
 
-        card.addView(cardInner)
+        card.addView(inner)
         container.addView(scrollWrap(activity, card, cardW))
         dialog.setContentView(container)
-        dialog.setOnCancelListener {
-            Dijji.trackPushEvent("in_app_dismissed", pushId = id)
-        }
+        dialog.setOnCancelListener { Dijji.trackPushEvent("in_app_dismissed", pushId = id) }
         dialog.show()
-        expandDialog(dialog)   // AFTER show() — see cardWidthPx/expandDialog notes
+        expandDialog(dialog)
         Dijji.trackPushEvent("in_app_shown", pushId = id)
     }
-
-    // ───── Hero: full-bleed takeover with hero image + dual CTA ─────
 
     private fun renderHero(activity: Activity, id: String, cfg: Map<String, Any?>) {
         val title = cfg["title"]?.toString().orEmpty()
@@ -611,7 +604,7 @@ public object MessageHost {
         val ctaUrl  = cfg["cta_url"]?.toString()
         val secondaryCta = cfg["secondary_cta_text"]?.toString()
         val imageUrl = cfg["image_url"]?.toString()
-        val accent = parseColor(cfg["accent"]?.toString(), 0xFF7C3AED.toInt())
+        val accent = parseColor(cfg["accent"]?.toString(), 0xFF7A8CFF.toInt())
 
         val dialog = android.app.Dialog(activity).apply {
             window?.requestFeature(android.view.Window.FEATURE_NO_TITLE)
@@ -753,7 +746,7 @@ public object MessageHost {
         if (!secondaryCta.isNullOrBlank()) {
             cardInner.addView(TextView(activity).apply {
                 text = secondaryCta
-                setTextColor(Color.parseColor("#7A7A90"))
+                setTextColor(Color.parseColor("#999999"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                 gravity = Gravity.CENTER
                 val lp = LinearLayout.LayoutParams(
@@ -786,7 +779,7 @@ public object MessageHost {
         val lowLabel  = cfg["low_label"]?.toString() ?: "Not likely"
         val highLabel = cfg["high_label"]?.toString() ?: "Extremely likely"
         val thanks    = cfg["thanks"]?.toString() ?: "Thanks for the feedback!"
-        val accent = parseColor(cfg["accent"]?.toString(), 0xFF7C3AED.toInt())
+        val accent = parseColor(cfg["accent"]?.toString(), 0xFF7A8CFF.toInt())
 
         val dialog = BottomSheetDialog(activity)
         val dp = activity.resources.displayMetrics.density
@@ -798,7 +791,7 @@ public object MessageHost {
             background = GradientDrawable().apply {
                 val r = 16 * dp
                 cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
-                setColor(Color.parseColor("#0F0F18"))
+                setColor(Color.WHITE)   // .tpgm-sheet in the dashboard preview
             }
         }
 
@@ -815,8 +808,8 @@ public object MessageHost {
         }
         questionView.addView(TextView(activity).apply {
             text = question
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setTextColor(Color.parseColor("#111111"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             gravity = Gravity.CENTER_HORIZONTAL
             val lp = LinearLayout.LayoutParams(
@@ -832,9 +825,11 @@ public object MessageHost {
         }
         for (i in 0..10) {
             val color = when {
-                i <= 6 -> 0xFFE57373.toInt()
-                i <= 8 -> 0xFFFFB74D.toInt()
-                else   -> 0xFF66BB6A.toInt()
+                // Exactly the dashboard preview's bands (playground.php):
+                //   j<=6 #F08585   j<=8 #E6A24A   else #4ECB7E
+                i <= 6 -> 0xFFF08585.toInt()
+                i <= 8 -> 0xFFE6A24A.toInt()
+                else   -> 0xFF4ECB7E.toInt()
             }
             scoresRow.addView(TextView(activity).apply {
                 text = i.toString()
@@ -896,13 +891,13 @@ public object MessageHost {
         }
         labelsRow.addView(TextView(activity).apply {
             text = lowLabel
-            setTextColor(Color.parseColor("#7A7A90"))
+            setTextColor(Color.parseColor("#999999"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
         labelsRow.addView(TextView(activity).apply {
             text = highLabel
-            setTextColor(Color.parseColor("#7A7A90"))
+            setTextColor(Color.parseColor("#999999"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             gravity = Gravity.END
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -925,7 +920,7 @@ public object MessageHost {
     private fun renderReactions(activity: Activity, id: String, cfg: Map<String, Any?>) {
         val question = cfg["question"]?.toString() ?: "How was that?"
         val thanks   = cfg["thanks"]?.toString() ?: "Thanks 🙏"
-        val accent = parseColor(cfg["accent"]?.toString(), 0xFF7C3AED.toInt())
+        val accent = parseColor(cfg["accent"]?.toString(), 0xFF7A8CFF.toInt())
         val rawEmojis = cfg["emojis"]
         val emojis: List<String> = when (rawEmojis) {
             is List<*> -> rawEmojis.filterIsInstance<String>().filter { it.isNotEmpty() }
@@ -942,7 +937,7 @@ public object MessageHost {
             background = GradientDrawable().apply {
                 val r = 16 * dp
                 cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
-                setColor(Color.parseColor("#0F0F18"))
+                setColor(Color.WHITE)   // .tpgm-sheet in the dashboard preview
             }
         }
 
@@ -955,8 +950,8 @@ public object MessageHost {
         val questionView = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         questionView.addView(TextView(activity).apply {
             text = question
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setTextColor(Color.parseColor("#111111"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             gravity = Gravity.CENTER_HORIZONTAL
             val lp = LinearLayout.LayoutParams(
@@ -973,12 +968,14 @@ public object MessageHost {
         emojis.forEachIndexed { idx, emoji ->
             emojiRow.addView(TextView(activity).apply {
                 text = emoji
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 36f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
                 gravity = Gravity.CENTER
-                setPadding((10 * dp).toInt(), (10 * dp).toInt(), (10 * dp).toInt(), (10 * dp).toInt())
-                val lp = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                )
+                // .tpgm-sheet emoji tile: 50x50 on #f1f1f4, radius 12
+                background = GradientDrawable().apply {
+                    cornerRadius = 12 * dp
+                    setColor(Color.parseColor("#F1F1F4"))
+                }
+                val lp = LinearLayout.LayoutParams((50 * dp).toInt(), (50 * dp).toInt())
                 lp.marginStart = (4 * dp).toInt()
                 lp.marginEnd = (4 * dp).toInt()
                 layoutParams = lp
@@ -1037,7 +1034,7 @@ public object MessageHost {
         val ctaUrl  = cfg["cta_url"]?.toString()
         val endedText = cfg["ended_text"]?.toString() ?: "Time's up."
         val imageUrl = cfg["image_url"]?.toString()
-        val accent = parseColor(cfg["accent"]?.toString(), 0xFF7C3AED.toInt())
+        val accent = parseColor(cfg["accent"]?.toString(), 0xFF7A8CFF.toInt())
 
         val deadlineMs = parseDeadline(cfg["deadline"])
         if (deadlineMs == null) return
@@ -1069,7 +1066,7 @@ public object MessageHost {
             )
             background = GradientDrawable().apply {
                 cornerRadius = 20 * dp
-                setColor(Color.parseColor("#0F0F18"))
+                setColor(Color.parseColor("#15151C"))
             }
             elevation = 32 * dp
             clipToOutline = true
@@ -1237,7 +1234,7 @@ public object MessageHost {
             })
             addView(TextView(activity).apply {
                 text = label
-                setTextColor(Color.parseColor("#7A7A90"))
+                setTextColor(Color.parseColor("#999999"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
                 gravity = Gravity.CENTER
                 val lp2 = LinearLayout.LayoutParams(
